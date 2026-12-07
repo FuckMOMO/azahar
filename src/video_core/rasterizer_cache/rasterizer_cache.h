@@ -1111,20 +1111,76 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
 
     surface.flags |= SurfaceFlagBits::Custom;
 
-    const auto upload = [this, level, surface_id, material]() -> bool {
-        ASSERT_MSG(True(slot_surfaces[surface_id].flags & SurfaceFlagBits::Custom),
-                   "Surface is not suitable for custom upload, aborting!");
-        if (!slot_surfaces[surface_id].IsCustom()) {
-            const SurfaceBase old_surface{slot_surfaces[surface_id]};
+    // Decode finishes on a later frame. Snapshot everything needed to check that the slot still
+    // holds the same surface when the callback eventually runs. Without this a stale callback
+    // swapped the slot a second time, leaving a surface whose Registered flag was already cleared
+    // still reachable through the page table, which later tripped
+    // "Trying to unregister an already unregistered surface".
+    const SurfaceParams expected_surface = surface;
+    const u64 expected_hash = hash;
+
+    const auto upload = [this, level, surface_id, material, expected_surface, load_info,
+                         expected_hash]() -> bool {
+        // The slot may have been erased and recycled since this upload was queued.
+        if (!slot_surfaces.Contains(surface_id)) {
+            return false;
+        }
+        Surface& target = slot_surfaces[surface_id];
+
+        // Already unregistered: the page table no longer owns this surface.
+        if (False(target.flags & SurfaceFlagBits::Registered)) {
+            return false;
+        }
+
+        // A live slot may now hold another texture entirely.
+        const bool same_guest = target.addr == expected_surface.addr &&
+                                target.end == expected_surface.end &&
+                                target.width == expected_surface.width &&
+                                target.height == expected_surface.height &&
+                                target.stride == expected_surface.stride &&
+                                target.levels == expected_surface.levels &&
+                                target.is_tiled == expected_surface.is_tiled &&
+                                target.texture_type == expected_surface.texture_type &&
+                                target.pixel_format == expected_surface.pixel_format;
+        if (!same_guest) {
+            return false;
+        }
+
+        // A mip level may only be uploaded on top of an existing custom base image.
+        if (level != 0 && !target.IsCustom()) {
+            return false;
+        }
+
+        // Guest pixels can change without a new surface. Drop the material when they no longer
+        // match the hash captured at queue time.
+        MemoryRef source_ptr = memory.GetPhysicalRef(load_info.addr);
+        if (!source_ptr) {
+            return false;
+        }
+        const auto upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
+        if (ComputeHash(load_info, upload_data) != expected_hash) {
+            return false;
+        }
+
+        // The same image is already installed on this slot; replacing it again would sentence
+        // the surface it just created.
+        if (level == 0 && target.IsCustom() && target.material == material) {
+            return true;
+        }
+
+        if (!target.IsCustom()) {
+            const SurfaceBase old_surface{target};
             const SurfaceId old_id =
                 slot_surfaces.swap_and_insert(surface_id, runtime, old_surface, material);
             slot_surfaces[old_id].flags &= ~SurfaceFlagBits::Registered;
             sentenced.emplace_back(old_id, frame_tick);
         }
-        Surface& surface = slot_surfaces[surface_id];
-        surface.UploadCustom(material, level);
+
+        // swap_and_insert can grow slot_surfaces, so any reference taken above may be dangling.
+        Surface& custom_surface = slot_surfaces[surface_id];
+        custom_surface.UploadCustom(material, level);
         if (custom_tex_manager.SkipMipmaps()) {
-            runtime.GenerateMipmaps(surface);
+            runtime.GenerateMipmaps(custom_surface);
         }
         return true;
     };

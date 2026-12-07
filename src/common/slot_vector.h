@@ -85,6 +85,14 @@ public:
         return values_capacity - free_list.size();
     }
 
+    // Returns whether the slot currently holds a live object. Needed by deferred callbacks
+    // (e.g. asynchronous custom texture decoding) that captured a SlotId on an earlier frame
+    // and must not touch it once the slot has been erased or recycled.
+    [[nodiscard]] bool Contains(SlotId id) const noexcept {
+        return id && id.index / 64 < stored_bitset.size() &&
+               ((stored_bitset[id.index / 64] >> (id.index % 64)) & 1) != 0;
+    }
+
 private:
     struct NonTrivialDummy {
         NonTrivialDummy() noexcept {}
