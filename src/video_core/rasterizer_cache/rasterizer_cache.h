@@ -1168,11 +1168,21 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
             return true;
         }
 
+        // Queuing this upload set the flag on the old object; a surface recreated with the same
+        // guest parameters since then would not have it.
+        target.flags |= SurfaceFlagBits::Custom;
+
         if (!target.IsCustom()) {
             const SurfaceBase old_surface{target};
             const SurfaceId old_id =
                 slot_surfaces.swap_and_insert(surface_id, runtime, old_surface, material);
-            slot_surfaces[old_id].flags &= ~SurfaceFlagBits::Registered;
+            Surface& replaced = slot_surfaces[old_id];
+            replaced.flags &= ~SurfaceFlagBits::Registered;
+            // The sentenced copy inherited the Custom flag that queuing this upload set on the
+            // guest image. Keep the flag only when it really holds a material.
+            if (!replaced.IsCustom()) {
+                replaced.flags &= ~SurfaceFlagBits::Custom;
+            }
             sentenced.emplace_back(old_id, frame_tick);
         }
 

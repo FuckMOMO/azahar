@@ -360,7 +360,12 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
 
 Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface,
                  const VideoCore::Material* mat)
-    : SurfaceBase{surface, {}}, driver{&runtime_.GetDriver()}, runtime{&runtime_},
+    // Copy the flag bits from the surface being replaced. UploadCustomSurface() swaps this object
+    // into the slot the old surface occupied and the page table keeps that surface_id, so a
+    // surface built with empty flags would stay reachable through the page table while no longer
+    // being Registered, and the next InvalidateRegion() would unregister it a second time.
+    // The Vulkan runtime has always copied them here.
+    : SurfaceBase{surface}, driver{&runtime_.GetDriver()}, runtime{&runtime_},
       tuple{runtime_.GetFormatTuple(mat->format)} {
     if (mat && !driver->IsCustomFormatSupported(mat->format)) {
         return;
