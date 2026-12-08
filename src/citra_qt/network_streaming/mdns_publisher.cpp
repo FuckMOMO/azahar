@@ -333,9 +333,17 @@ void MdnsPublisher::Start(const std::string& service_type, u16 port_) {
         return;
     }
 
+    // Join the group on the interface that actually owns the default IPv4 route, not on
+    // INADDR_ANY. On Windows, INADDR_ANY resolves to whichever interface has the lowest
+    // metric among the 224.0.0.0/4 routes - a VPN/tunnel adapter (Wintun, WireGuard, game
+    // accelerators) typically has a far lower metric than Wi-Fi, so an ANY join silently
+    // lands on the tunnel: announcements go out into the VPN and queries arriving on the
+    // LAN are never received, leaving the service invisible on the very network it is
+    // supposed to serve. Pinning both the join and the egress interface to the detected
+    // LAN address keeps mDNS working while a VPN is connected.
     ip_mreq mreq{};
     inet_pton(AF_INET, kMdnsGroup, &mreq.imr_multiaddr);
-    mreq.imr_interface.s_addr = INADDR_ANY;
+    mreq.imr_interface.s_addr = local_ipv4_be;
     if (setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&mreq),
                    sizeof(mreq)) != 0) {
         LOG_ERROR(Frontend, "MdnsPublisher: could not join mDNS multicast group");
@@ -346,6 +354,11 @@ void MdnsPublisher::Start(const std::string& service_type, u16 port_) {
 
     const u8 ttl = 255; // RFC 6762 section 11: guards against off-subnet spoofed packets.
     setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char*>(&ttl), sizeof(ttl));
+
+    // Pin multicast egress to the same LAN interface we joined on, otherwise announcements
+    // and responses follow the routing table and leave through a lower-metric VPN adapter.
+    setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<const char*>(&local_ipv4_be),
+               sizeof(local_ipv4_be));
 
     // SO_RCVTIMEO on Windows takes a plain millisecond count sized like a DWORD (32-bit
     // unsigned); `unsigned long` has the same width on Windows (LLP64) without depending on
